@@ -1,6 +1,6 @@
--- 目录属性与递归统计结果的人类可见文本渲染
+-- 目录属性与递归统计结果的人类可见文本格式化
 
-local file_render = require('vv-utils.fs.file_render')
+local file_format = require('vv-utils.fs.file_format')
 local highlight = require('vv-utils.fs.file_info_highlight')
 
 local M = {}
@@ -37,8 +37,9 @@ function M.lines(info, opts)
     opts.title or 'Directory',
     '',
     'Path: ' .. (opts.display_path or info.path),
-    'Items: ' .. items,
   }
+  file_format.append_symlink_lines(lines, info)
+  lines[#lines + 1] = 'Items: ' .. items
   if info.modified then
     lines[#lines + 1] = 'Modified: ' .. os.date('%Y-%m-%d %H:%M:%S', info.modified)
   end
@@ -60,7 +61,7 @@ function M.lines(info, opts)
   lines[#lines + 1] = ''
   lines[#lines + 1] = ('Total size: %s%s%s'):format(
     prefix,
-    file_render.format_size(scan.bytes),
+    file_format.format_size(scan.bytes),
     suffix ~= '' and suffix or (' (%s bytes)'):format(group_digits(scan.bytes))
   )
   lines[#lines + 1] = ('Total files: %s%s%s'):format(prefix, group_digits(scan.files), suffix)

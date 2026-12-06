@@ -1,5 +1,7 @@
 -- 文件内容探测与元信息：小块读取识别二进制，不依赖平台外部命令
 
+local Path = require('vv-utils.fs.path')
+
 local uv = vim.uv
 
 local M = {}
@@ -20,6 +22,11 @@ local DEFAULT_SAMPLE_SIZE = 8192
 ---@field size? integer
 ---@field modified? integer
 ---@field executable boolean
+---@field symlink boolean 是否本身为软链接
+---@field link_target? string 软链接原始目标（readlink）
+---@field link_broken boolean 软链接目标不存在或成环
+---@field link_loop boolean 软链接是否成环（ELOOP）
+---@field resolved_path? string 软链接解析后的最终路径（成环时为 nil）
 
 local function u16_le(data, offset)
   local a, b = data:byte(offset, offset + 1)
@@ -141,9 +148,27 @@ end
 ---@return VVFsFileInfo
 function M.inspect(path, opts)
   path = vim.fs.normalize(path)
+  if path ~= '/' then path = path:gsub('/+$', '') end
   opts = opts or {}
 
-  local stat = uv.fs_stat(path)
+  -- lstat 不跟随末尾软链接，用于识别路径本身是否为软链接及失效链接
+  local lstat = uv.fs_lstat(path)
+  local is_symlink = lstat ~= nil and lstat.type == 'link'
+  local link_target = is_symlink and uv.fs_readlink(path) or nil
+
+  local stat, _, stat_err_name = uv.fs_stat(path)
+  local link_broken = is_symlink and stat == nil
+  local link_loop = link_broken and stat_err_name == 'ELOOP'
+  local resolved_path
+
+  if is_symlink and not link_loop then
+    local real = stat and uv.fs_realpath(path) or Path.realpath(path)
+    if real then
+      resolved_path = vim.fs.normalize(real)
+      if resolved_path ~= '/' then resolved_path = resolved_path:gsub('/+$', '') end
+    end
+  end
+
   local sample = stat and stat.type == 'file'
       and read_sample(path, math.max(1, opts.sample_size or DEFAULT_SAMPLE_SIZE))
       or nil
@@ -152,12 +177,19 @@ function M.inspect(path, opts)
   local basename = vim.fs.basename(path)
   local ext = basename:match('%.([%w_]+)$')
   local configured
+
   if ext and opts.extensions then configured = opts.extensions[ext:lower()] end
   local content_binary = known_binary or (sample and sample:find('\0', 1, true) ~= nil) or false
-  local modified = stat and stat.mtime
+  local modified = (stat and stat.mtime) or (lstat and lstat.mtime)
   local binary = content_binary
+
   if configured ~= nil then binary = configured end
-  if binary and kind == 'Text' then kind = 'Binary data' end
+  if link_broken then
+    kind = 'Broken symlink'
+    binary = false
+  elseif binary and kind == 'Text' then
+    kind = 'Binary data'
+  end
 
   return {
     path = path,
@@ -169,6 +201,11 @@ function M.inspect(path, opts)
     size = stat and stat.size or nil,
     modified = type(modified) == 'table' and modified.sec or modified,
     executable = stat and stat.type == 'file' and is_executable(stat.mode) or false,
+    symlink = is_symlink,
+    link_target = link_target,
+    link_broken = link_broken,
+    link_loop = link_loop,
+    resolved_path = resolved_path,
   }
 end
 

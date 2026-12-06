@@ -34,6 +34,33 @@ T['默认关闭传统 syntax，真实大文件与无名快照不再异步恢复�
   end)
 end
 
+T['命中原因取当前内容，不丢失已标记文件的形状，也不把未加载文件当成单行'] = function()
+  child.lua_func(function()
+    local api = vim.api
+    local bigfile = require('vv-utils.bigfile')
+    bigfile.setup({ notify = false, size = 100, line_length = 20 })
+
+    local buf = api.nvim_create_buf(false, true)
+    api.nvim_buf_set_lines(buf, 0, -1, false, { string.rep('x', 128) })
+    vim.bo[buf].filetype = 'bigfile'
+    local reason, bytes = bigfile.limit_reason(buf)
+    assert(reason == 'line_length' and bytes == 129, '已标记的无名快照仍须能区分长行与字节超限')
+    assert(bigfile.limit_reason(buf, { line_length = 128 }) == 'size', '放宽行长不能丢失字节保护')
+
+    api.nvim_buf_set_lines(buf, 0, -1, false, { 'short' })
+    assert(bigfile.limit_reason(buf) == nil, '内容缩短后不应继续报告旧的超限原因')
+    assert(bigfile.is_big(buf), '兼容入口仍以 bigfile 标记为准')
+
+    local path = vim.env.VV_TEST_TMP .. '/unloaded.txt'
+    vim.fn.writefile(vim.fn['repeat']({ '123456789' }, 12), path)
+    local disk = vim.fn.bufadd(path)
+    assert(not api.nvim_buf_is_loaded(disk), 'fixture 必须走未加载路径')
+    reason, bytes = bigfile.limit_reason(disk)
+    assert(reason == 'size' and bytes == 120 and bigfile.is_big(disk), '未加载也要按磁盘字节数保护')
+    assert(not bigfile.is_big(disk, { size = 120 }), '未知行数时不应推测平均行长')
+  end)
+end
+
 T['显式启用可恢复原语言 syntax，并保留自定义 setup 的原始 filetype'] = function()
   child.lua_func(function()
     vim.cmd('filetype on')

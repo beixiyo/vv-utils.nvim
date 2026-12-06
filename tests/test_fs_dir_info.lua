@@ -10,7 +10,7 @@ local T, child = H.new_set(function()
     package.path,
   }, ';')
 
-  DirRender = require('vv-utils.fs.dir_render')
+  DirFormat = require('vv-utils.fs.dir_format')
   DirScan = require('vv-utils.fs.dir_scan')
   Highlight = require('vv-utils.fs.file_info_highlight')
   Io = require('vv-utils.fs.io')
@@ -163,7 +163,7 @@ end
 T["扫描中、完成与截断状态渲染和高亮可区分"] = function()
   child.lua_func(function()
     local shallow = DirScan.shallow(fixture)
-    local pending_lines = DirRender.lines(shallow, {
+    local pending_lines = DirFormat.lines(shallow, {
       display_path = 'project',
       scan = { files = 1, dirs = 0, links = 0, bytes = 10, entries = 1, truncated = false, done = false },
     })
@@ -175,13 +175,13 @@ T["扫描中、完成与截断状态渲染和高亮可区分"] = function()
       '未完成扫描必须标记其中间数值'
     )
 
-    local done_lines = DirRender.lines(shallow, {
+    local done_lines = DirFormat.lines(shallow, {
       scan = { files = 3, dirs = 3, links = 0, bytes = 60, entries = 6, truncated = false, done = true },
     })
     assert(vim.tbl_contains(done_lines, 'Total files: 3'), '完成的扫描应报告普通数值')
     assert(vim.tbl_contains(done_lines, 'Total size: 60 B (60 bytes)'), '完成的扫描应报告精确字节数')
 
-    local truncated_lines = DirRender.lines(shallow, {
+    local truncated_lines = DirFormat.lines(shallow, {
       scan = { files = 2000, dirs = 0, links = 0, bytes = 1024, entries = 2000, truncated = true, done = true },
     })
     assert(
@@ -207,6 +207,35 @@ T["扫描中、完成与截断状态渲染和高亮可区分"] = function()
     end
     assert(truncated_hl.VVUtilsFileInfoTruncated, '截断数值应使用 truncated 高亮组')
     vim.api.nvim_buf_delete(info_buf, { force = true })
+  end)
+end
+
+T["软链接目录浅扫与渲染包含指向目标和真实路径"] = function()
+  child.lua_func(function()
+    local real_dir = assert(vim.uv.fs_realpath(fixture .. '/nested'))
+    local rel_link = fixture .. '/nested-link'
+    assert(vim.uv.fs_symlink('nested', rel_link))
+
+    -- 带尾斜杠传入时也必须按 lstat 识别出软链接本身，不能被尾斜杠误跟随成普通目录
+    local shallow = DirScan.shallow(rel_link .. '/')
+    assert(shallow.exists and shallow.readable, '软链接目录应可浅扫')
+    assert(shallow.symlink, '软链接目录应标记 symlink=true')
+    assert(shallow.link_target == 'nested', '应保留原始相对软链接目标')
+    assert(shallow.resolved_path == vim.fs.normalize(real_dir), '应解析真实目录路径')
+    assert(shallow.entries == 2, '应统计目标目录的直接子项，实际为 ' .. shallow.entries)
+
+    local lines = DirFormat.lines(shallow)
+    assert(vim.tbl_contains(lines, 'Symlink: nested'), '目录信息页应渲染软链接目标')
+    assert(vim.tbl_contains(lines, 'Resolved: ' .. vim.fs.normalize(real_dir)),
+      '相对软链接目录应渲染解析后的真实路径')
+
+    local abs_link = fixture .. '/abs-nested-link'
+    assert(vim.uv.fs_symlink(real_dir, abs_link))
+    local abs_lines = DirFormat.lines(DirScan.shallow(abs_link))
+    assert(vim.tbl_contains(abs_lines, 'Symlink: ' .. real_dir), '绝对软链接目录应渲染目标')
+    for _, line in ipairs(abs_lines) do
+      assert(not line:match('^Resolved:'), '绝对目标与真实路径一致时不应重复显示 Resolved')
+    end
   end)
 end
 

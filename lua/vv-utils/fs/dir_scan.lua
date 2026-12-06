@@ -28,6 +28,9 @@ local DEFAULT_PROGRESS_INTERVAL_MS = 100
 ---@field files integer
 ---@field links integer
 ---@field modified integer?
+---@field symlink boolean 是否本身为软链接
+---@field link_target? string 软链接原始目标（readlink）
+---@field resolved_path? string 软链接解析后的真实路径
 
 ---@class VVFsDirScanOptions
 ---@field budget_entries? integer 单片最多处理的 entry 数 @default 2000
@@ -69,8 +72,15 @@ end
 ---@return VVFsDirShallow
 function M.shallow(path)
   path = vim.fs.normalize(path)
+  if path ~= '/' then path = path:gsub('/+$', '') end
+
+  local lstat = uv.fs_lstat(path)
+  local is_symlink = lstat ~= nil and lstat.type == 'link'
+  local link_target = is_symlink and uv.fs_readlink(path) or nil
 
   local stat = uv.fs_stat(path)
+  local real = (is_symlink and stat) and uv.fs_realpath(path) or nil
+  local resolved_path = real and vim.fs.normalize(real) or nil
   local modified = stat and stat.mtime
   local result = {
     path = path,
@@ -81,6 +91,9 @@ function M.shallow(path)
     files = 0,
     links = 0,
     modified = type(modified) == 'table' and modified.sec or modified,
+    symlink = is_symlink,
+    link_target = link_target,
+    resolved_path = resolved_path,
   }
   if not stat or stat.type ~= 'directory' then return result end
 

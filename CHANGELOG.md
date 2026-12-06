@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.0 - 2026-12-06
+
+### Breaking
+
+- **fs**：`vv-utils.fs.file_render` 改名为 `vv-utils.fs.file_format`，`vv-utils.fs.dir_render` 改名为 `vv-utils.fs.dir_format`
+
+### Added
+
+- **bigfile**：新增 `limit_reason(buf, opts?)` 与 `get_limits()`，按当前内容区分 `'size'` / `'line_length'` 超限并共享统一阈值快照；`setup` 新增 `soft_size`（默认 512 KiB）与 `extended_size`（默认 4 MiB）预算配置，供调用方做分档降级与豁免上限，不改变 `is_big` 与自动标记
+- **fs.file_probe**：`inspect` 新增软链接字段 `symlink`、`link_target`、`link_broken`、`link_loop`、`resolved_path`，失效与成环软链接识别为 `Broken symlink` 且不判为二进制
+- **fs.dir_scan**：`shallow` 新增软链接字段 `symlink`、`link_target`、`resolved_path`，带尾斜杠路径也按软链接本身识别
+- **fs.file_format / dir_format**：新增 `file_format.append_symlink_lines`，文件与目录信息页支持展示 `Symlink`、`Resolved` 及 `(missing)` / `(loop)` 状态，失效软链接默认使用 `Broken symlink` 标题
+- **fs.file_info_highlight**：新增 `VVUtilsFileInfoBroken` 高亮组与 `markers.broken` / `markers.loop`，支持 `Symlink` / `Resolved` 路径及失效/成环状态高亮
+
+### Changed
+
+- **bigfile**：`is_big` 与 `limit_reason` 共用同一测量路径，未加载的命名文件仅检查磁盘大小，不再按未知行数推测平均行长
+- **help_panel**：自动分列（默认最多 3 列，新增 `max_columns` 选项与 `VVHelpSeparator` 高亮）
+
 ## 0.12.0 - 2026-11-15
 
 ### Added

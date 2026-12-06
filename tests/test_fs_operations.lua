@@ -15,7 +15,7 @@ local T, child = H.new_set(function()
   Operations = require('vv-utils.fs.operations')
   Path = require('vv-utils.fs.path')
   Probe = require('vv-utils.fs.file_probe')
-  Render = require('vv-utils.fs.file_render')
+  FileFormat = require('vv-utils.fs.file_format')
   -- macOS 的 tempname 位于 /var（指向 /private/var 的符号链接），先解析真实路径，
   -- 避免与被测代码返回的 realpath 不一致
   fixture = vim.fn.tempname()
@@ -121,7 +121,7 @@ T["Mach-O 元信息、展示与高亮"] = function()
     assert(macho_info.kind == 'Mach-O 64-bit executable', 'Mach-O 类型应由文件头识别')
     assert(macho_info.architecture == 'arm64', 'Mach-O 架构应由 CPU 类型识别')
     assert(macho_info.executable, '应报告可执行权限')
-    local info_lines = Render.lines(macho_info, { display_path = 'target/debug/vv-mcp' })
+    local info_lines = FileFormat.lines(macho_info, { display_path = 'target/debug/vv-mcp' })
     assert(info_lines[1] == 'Binary file', '二进制信息应使用共享英文标题')
     assert(vim.tbl_contains(info_lines, 'Path: target/debug/vv-mcp'), '二进制信息应包含展示路径')
     assert(vim.tbl_contains(info_lines, 'Type: Mach-O 64-bit executable'), '二进制信息应包含文件类型')
@@ -168,6 +168,98 @@ T["私有写入权限与文本、二进制覆盖探测"] = function()
     local forced_info = Probe.inspect(forced, { extensions = { asset = true } })
     assert(forced_info.binary, '显式 true 扩展名覆盖应强制识别为二进制')
     assert(forced_info.kind == 'Binary data', '强制二进制元信息不应继续报告文本类型')
+  end)
+end
+
+T["软链接文件与失效软链接探测、渲染和高亮"] = function()
+  child.lua_func(function()
+    local target = fixture .. '/real.bin'
+    Io.write_all(target, 'bin\0data')
+
+    local rel_link = fixture .. '/rel.bin'
+    assert(vim.uv.fs_symlink('real.bin', rel_link))
+    local rel_info = Probe.inspect(rel_link)
+    assert(rel_info.symlink and not rel_info.link_broken, '有效软链接应标记 symlink 且非失效')
+    assert(rel_info.link_target == 'real.bin', '应保留原始相对软链接目标')
+    assert(rel_info.resolved_path == vim.fs.normalize(target), '应解析软链接真实路径')
+    assert(rel_info.binary, '指向二进制文件的软链接应保留二进制探测结果')
+
+    local rel_lines = FileFormat.lines(rel_info)
+    assert(rel_lines[1] == 'Binary file', '指向二进制文件的软链接应保留 Binary file 标题')
+    assert(vim.tbl_contains(rel_lines, 'Symlink: real.bin'), '应渲染软链接原始目标')
+    assert(vim.tbl_contains(rel_lines, 'Resolved: ' .. vim.fs.normalize(target)),
+      '相对软链接应额外显示解析后的真实路径')
+
+    local abs_link = fixture .. '/abs.bin'
+    assert(vim.uv.fs_symlink(target, abs_link))
+    local abs_lines = FileFormat.lines(Probe.inspect(abs_link))
+    assert(vim.tbl_contains(abs_lines, 'Symlink: ' .. target), '绝对软链接应渲染目标')
+    for _, line in ipairs(abs_lines) do
+      assert(not line:match('^Resolved:'), '绝对目标与真实路径一致时不应重复显示 Resolved')
+    end
+
+    local broken = fixture .. '/dead.png'
+    assert(vim.uv.fs_symlink('missing.png', broken))
+    local broken_info = Probe.inspect(broken, { extensions = { png = true } })
+    assert(broken_info.symlink and broken_info.link_broken and not broken_info.link_loop,
+      '失效软链接应标记 link_broken 且非成环')
+    assert(not broken_info.exists and not broken_info.binary, '失效软链接即使有二进制扩展名也不应判为二进制')
+    assert(broken_info.kind == 'Broken symlink', '失效软链接类型应为 Broken symlink')
+    assert(broken_info.resolved_path == fixture .. '/missing.png', '相对失效软链接应解析最终缺失路径')
+
+    local broken_lines = FileFormat.lines(broken_info)
+    assert(broken_lines[1] == 'Broken symlink', '失效软链接应使用 Broken symlink 标题')
+    assert(vim.tbl_contains(broken_lines, 'Symlink: missing.png'), '相对失效软链接应保留原始目标')
+    assert(vim.tbl_contains(broken_lines, 'Resolved: ' .. fixture .. '/missing.png (missing)'),
+      '相对失效软链接应在 Resolved 行标明 (missing)')
+
+    local abs_broken = fixture .. '/abs-dead'
+    assert(vim.uv.fs_symlink(fixture .. '/abs-missing', abs_broken))
+    local abs_broken_lines = FileFormat.lines(Probe.inspect(abs_broken))
+    assert(vim.tbl_contains(abs_broken_lines, 'Symlink: ' .. fixture .. '/abs-missing (missing)'),
+      '绝对失效软链接目标与解析路径一致时应在 Symlink 行直接标明 (missing)')
+    for _, line in ipairs(abs_broken_lines) do
+      assert(not line:match('^Resolved:'), '绝对失效软链接目标与解析路径一致时不应重复显示 Resolved')
+    end
+
+    local hop2 = fixture .. '/hop2'
+    local hop1 = fixture .. '/hop1'
+    assert(vim.uv.fs_symlink('missing-leaf', hop2))
+    assert(vim.uv.fs_symlink('hop2', hop1))
+    local hop_lines = FileFormat.lines(Probe.inspect(hop1))
+    assert(vim.tbl_contains(hop_lines, 'Symlink: hop2'), '多级失效软链接应保留第一跳')
+    assert(vim.tbl_contains(hop_lines, 'Resolved: ' .. fixture .. '/missing-leaf (missing)'),
+      '多级失效软链接应展示最终断点')
+
+    local cycle_a = fixture .. '/cycle-a'
+    local cycle_b = fixture .. '/cycle-b'
+    assert(vim.uv.fs_symlink('cycle-b', cycle_a))
+    assert(vim.uv.fs_symlink('cycle-a', cycle_b))
+    local cycle_info = Probe.inspect(cycle_a)
+    assert(cycle_info.symlink and cycle_info.link_broken and cycle_info.link_loop,
+      '成环软链接应标记 link_broken 与 link_loop')
+    assert(cycle_info.resolved_path == nil, '成环软链接不应伪造解析路径')
+    local cycle_lines = FileFormat.lines(cycle_info)
+    assert(vim.tbl_contains(cycle_lines, 'Symlink: cycle-b (loop)'),
+      '成环软链接应标明 (loop)')
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, broken_lines)
+    Highlight.apply(buf)
+    local groups = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+      groups[mark[4].hl_group] = true
+    end
+    assert(groups.VVUtilsFileInfoBroken, '失效软链接目标应使用 broken 高亮组')
+
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, cycle_lines)
+    Highlight.apply(buf)
+    local cycle_groups = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+      cycle_groups[mark[4].hl_group] = true
+    end
+    assert(cycle_groups.VVUtilsFileInfoBroken, '成环软链接应使用 broken 高亮组')
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end
 

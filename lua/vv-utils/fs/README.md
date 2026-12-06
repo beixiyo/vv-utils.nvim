@@ -19,9 +19,9 @@
 | 模块 | 函数 |
 |---|---|
 | `fs.file_probe` | `inspect(path, opts?)`、`is_binary(path, opts?)`，按内容判断，不看扩展名 |
-| `fs.file_render` | `lines(info, opts?)`、`format_size(bytes)` |
+| `fs.file_format` | `lines(info, opts?)`、`format_size(bytes)`、`append_symlink_lines(lines, info)` |
 | `fs.dir_scan` | `shallow(path)`、`scan(path, opts?)`，见 [目录统计](#目录统计) |
-| `fs.dir_render` | `lines(info, opts?)` |
+| `fs.dir_format` | `lines(info, opts?)` |
 | `fs.file_info_highlight` | `apply(buf)` |
 
 细节：
@@ -136,7 +136,7 @@ handle.cancel() -- 幂等；取消后不再触发回调
 
 - 不跟随软链接，指向祖先目录的链接不会成环
 - 不过滤，口径与 `du` 一致
-- 达到 `max_entries` 时以 `truncated = true` 结束，`on_done` 照常触发，应渲染成“至少这么多”。`dir_render.lines()` 已经这样处理，并用 `file_info_highlight` 把未完成或已截断的中间值高亮成独立分组
+- 达到 `max_entries` 时以 `truncated = true` 结束，`on_done` 照常触发，应格式化为“至少这么多”。`dir_format.lines()` 已经这样处理，并用 `file_info_highlight` 把未完成或已截断的中间值高亮成独立分组
 
 ## 事务
 
