@@ -121,77 +121,6 @@ function M.track_state_partial(win_id)
   end
 end
 
----滚动指定窗口
----@param win_id integer 目标窗口
----@param lines integer 正数向下（C-e），负数向上（C-y）
-function M.window(win_id, lines)
-  if not win_id or not vim.api.nvim_win_is_valid(win_id) then return end
-  if lines == 0 then return end
-
-  stop_scroll(win_id)
-  stop_auto_scroll(win_id)
-
-  local config = state.config()
-  if vim.g.neovide or not config.enabled then
-    viewport.scroll_instant(win_id, lines)
-    M.track_state(win_id)
-    return
-  end
-
-  local direction = lines > 0
-  local from_view = viewport.capture_view(win_id)
-  local buf_id = vim.api.nvim_win_get_buf(win_id)
-  local buf_lines = vim.api.nvim_buf_line_count(buf_id)
-  local to_top = math.max(1, math.min(from_view.topline + lines, buf_lines))
-  local total = math.abs(to_top - from_view.topline)
-  if total < 1 then return end
-
-  local runtime = state.runtime
-  runtime.win_seq[win_id] = (runtime.win_seq[win_id] or 0) + 1
-  local my_seq = runtime.win_seq[win_id]
-
-  local duration = animation_duration(total, state.duration_limit('key_duration'))
-  local intervals = build_intervals(total, duration, config.easing)
-  local key = direction and '\5' or '\25'
-  local scrolled = 0
-  local timer = assert(uv.new_timer())
-
-  state.begin_manual_scroll()
-  runtime.win_timer[win_id] = { seq = my_seq, timer = timer, manual = true }
-
-  local tick
-  tick = function()
-    vim.schedule(function()
-      if my_seq ~= runtime.win_seq[win_id]
-          or not vim.api.nvim_win_is_valid(win_id) then
-        stop_scroll(win_id, my_seq)
-        return
-      end
-
-      if not viewport.scroll_line(win_id, key) then
-        stop_scroll(win_id, my_seq)
-        return
-      end
-
-      state.touch_manual_scroll()
-      M.track_state(win_id)
-
-      scrolled = scrolled + 1
-      if scrolled >= total then
-        stop_scroll(win_id, my_seq)
-        return
-      end
-
-      local current_config = state.config()
-      local interval = intervals[scrolled]
-        or (current_config.frame_ms)
-      timer:start(interval, 0, tick)
-    end)
-  end
-
-  timer:start(0, 0, tick)
-end
-
 local function build_subscrolls(total, max_steps)
   local steps = math.min(total, math.max(1, max_steps))
   local chunks = {}
@@ -203,6 +132,121 @@ local function build_subscrolls(total, max_steps)
   end
 
   return chunks
+end
+
+-- 同方向连按（按住 <C-e>/<C-y>）时用少量尾帧（~3 帧）按余量自适应步长
+-- 既保证高频连发不丢滚动距离，又避免松手后拖尾过长
+local REPEAT_DRAIN_FRAMES = 3
+local REPEAT_CAP_FACTOR = 3
+local REPEAT_MIN_CAP = 15
+
+---滚动指定窗口
+---@param win_id integer 目标窗口
+---@param lines integer 正数向下（C-e），负数向上（C-y）
+function M.window(win_id, lines)
+  if not win_id or not vim.api.nvim_win_is_valid(win_id) then return end
+  if lines == 0 then return end
+
+  local config = state.config()
+  if vim.g.neovide or not config.enabled then
+    stop_scroll(win_id)
+    stop_auto_scroll(win_id)
+    viewport.scroll_instant(win_id, lines)
+    M.track_state(win_id)
+    return
+  end
+
+  local direction = lines > 0
+  local runtime = state.runtime
+  local active = runtime.win_timer[win_id]
+  if active and active.manual and active.direction == direction then
+    local add = math.abs(lines)
+    active.cap = math.max(active.cap or REPEAT_MIN_CAP, add * REPEAT_CAP_FACTOR, REPEAT_MIN_CAP)
+    active.remaining = math.min(active.remaining + add, active.cap)
+    active.repeating = true
+    state.touch_manual_scroll()
+    return
+  end
+
+  stop_scroll(win_id)
+  stop_auto_scroll(win_id)
+
+  local from_view = viewport.capture_view(win_id)
+  local buf_id = vim.api.nvim_win_get_buf(win_id)
+  local buf_lines = vim.api.nvim_buf_line_count(buf_id)
+  local to_top = math.max(1, math.min(from_view.topline + lines, buf_lines))
+  local total = math.abs(to_top - from_view.topline)
+  if total < 1 then return end
+
+  runtime.win_seq[win_id] = (runtime.win_seq[win_id] or 0) + 1
+  local my_seq = runtime.win_seq[win_id]
+
+  local limit = state.duration_limit('key_duration')
+  local max_steps = step_limit_for_duration(limit)
+  local chunks = build_subscrolls(total, math.min(total, max_steps))
+  local step_count = #chunks
+  local duration = animation_duration(step_count, limit)
+  local intervals = build_intervals(step_count, duration, config.easing)
+  local key = direction and '\5' or '\25'
+  local step = 0
+  local timer = assert(uv.new_timer())
+
+  state.begin_manual_scroll()
+  local entry = {
+    seq = my_seq,
+    timer = timer,
+    manual = true,
+    direction = direction,
+    remaining = total,
+    repeating = false,
+    cap = math.max(total * REPEAT_CAP_FACTOR, REPEAT_MIN_CAP),
+  }
+  runtime.win_timer[win_id] = entry
+
+  local tick
+  tick = function()
+    vim.schedule(function()
+      if my_seq ~= runtime.win_seq[win_id]
+          or not vim.api.nvim_win_is_valid(win_id) then
+        stop_scroll(win_id, my_seq)
+        return
+      end
+
+      local chunk
+      if entry.repeating then
+        chunk = math.max(1, math.ceil(entry.remaining / REPEAT_DRAIN_FRAMES))
+      else
+        step = step + 1
+        chunk = chunks[step] or entry.remaining
+      end
+      chunk = math.min(chunk, entry.remaining)
+      if chunk < 1 then
+        stop_scroll(win_id, my_seq)
+        return
+      end
+
+      if not viewport.scroll_step(win_id, chunk, key) then
+        stop_scroll(win_id, my_seq)
+        return
+      end
+
+      state.touch_manual_scroll()
+      M.track_state(win_id)
+
+      entry.remaining = entry.remaining - chunk
+      if entry.remaining <= 0 then
+        stop_scroll(win_id, my_seq)
+        return
+      end
+
+      local current_config = state.config()
+      local interval = (not entry.repeating and intervals[step])
+        or current_config.frame_ms
+      timer:start(interval, 0, tick)
+    end)
+  end
+
+  timer:start(0, 0, tick)
 end
 
 ---@param total integer

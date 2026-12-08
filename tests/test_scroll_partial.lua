@@ -141,4 +141,51 @@ T['局部光标更新作为后续大跳转插值起点且保留原视图基线']
   end)
 end
 
+T['手动滚动同向高频连发累计余量且反向立即取消'] = function()
+  child.lua_func(function()
+    local eq = Helpers.eq
+    local animation = require('vv-utils.scroll.animation')
+    local state = require('vv-utils.scroll.state')
+    local viewport = require('vv-utils.scroll.viewport')
+
+    state.setup({ frame_ms = 12, key_duration = 120, step = 5 })
+    local win = vim.api.nvim_get_current_win()
+    local lines = {}
+    for i = 1, 400 do lines[i] = 'line ' .. i end
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    vim.wo[win].scrolloff = 0
+    vim.fn.winrestview({ topline = 1, lnum = 1, col = 0 })
+
+    -- 模拟卡顿期间同批出队 3 次同向滚动：不得互相取消归零，应累计完成 15 行
+    animation.window(win, 5)
+    animation.window(win, 5)
+    animation.window(win, 5)
+    assert(vim.wait(1000, function() return state.runtime.win_timer[win] == nil end, 5),
+      '累计滚动必须在合理时间内完成')
+    eq(viewport.capture_view(win).topline, 16, '同批 3 次 +5 应累计滚动 15 行')
+    eq(state.runtime.manual_scroll_count, 0, '结束后 manual_scroll_count 必须归零')
+
+    -- 模拟 15ms 高频按住 10 次（请求 50 行）：应完整滚完且不丢距离
+    vim.fn.winrestview({ topline = 1, lnum = 1, col = 0 })
+    for _ = 1, 10 do
+      animation.window(win, 5)
+      vim.wait(15, function() return false end, 5)
+    end
+    assert(vim.wait(1000, function() return state.runtime.win_timer[win] == nil end, 5),
+      '持续连按滚动必须在松手后及时结束')
+    eq(viewport.capture_view(win).topline, 51, '10 次连按 +5 应完整滚动 50 行')
+    eq(state.runtime.manual_scroll_count, 0, '持续连按结束后 manual_scroll_count 必须归零')
+
+    -- 向下滚动中途立即反向：应取消向下余量并向上滚出明确距离
+    vim.fn.winrestview({ topline = 100, lnum = 100, col = 0 })
+    animation.window(win, 5)
+    animation.window(win, 5)
+    animation.window(win, -5)
+    assert(vim.wait(1000, function() return state.runtime.win_timer[win] == nil end, 5),
+      '反向滚动必须正常结束')
+    eq(viewport.capture_view(win).topline, 95, '反向按键应立即取消同窗旧方向动画')
+    eq(state.runtime.manual_scroll_count, 0, '反向取消后 manual_scroll_count 必须归零')
+  end)
+end
+
 return T

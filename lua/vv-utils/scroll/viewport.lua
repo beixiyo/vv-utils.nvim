@@ -37,13 +37,21 @@ local function view_moved(before, after)
 end
 
 ---@param win_id integer
+---@param n integer
+---@param key string
+---@return boolean
+function M.scroll_step(win_id, n, key)
+  local before = M.capture_view(win_id)
+  if not M.scroll_lines(win_id, n, key) then return false end
+
+  return view_moved(before, M.capture_view(win_id))
+end
+
+---@param win_id integer
 ---@param key string
 ---@return boolean
 function M.scroll_line(win_id, key)
-  local before = M.capture_view(win_id)
-  if not M.scroll_lines(win_id, 1, key) then return false end
-
-  return view_moved(before, M.capture_view(win_id))
+  return M.scroll_step(win_id, 1, key)
 end
 
 ---@param win_id? integer
